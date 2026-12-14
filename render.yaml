@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: bedrock-smart-bot
+    runtime: node
+    plan: starter
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: 24
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: DISCORD_GUILD_ID
+        sync: false
+      - key: DISCORD_CONTROL_ROLE_ID
+        sync: false
+      - key: AUTH_DIR
+        value: /opt/render/project/src/.auth_cache
+    disk:
+      name: auth-cache
+      mountPath: /opt/render/project/src/.auth_cache
+      sizeGB: 1

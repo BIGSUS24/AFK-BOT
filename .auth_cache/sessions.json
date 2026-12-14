@@ -1,0 +1,78 @@
+{
+  "logChannelId": "1581548110964990084",
+  "guiLog": {
+    "channelId": "1581548089024708719",
+    "enabled": true,
+    "seasons": {}
+  },
+  "sessions": {
+    "bot1": {
+      "channelId": "1581548068241940652",
+      "server": {
+        "address": "bedrock.battlepie.net",
+        "port": 443
+      },
+      "online": true,
+      "account": {
+        "xuid": "2535423126047800",
+        "name": "bigbookq"
+      },
+      "guiMemory": {
+        "/tpa bigsus25": {
+          "at": 1797170683646,
+          "slots": [
+            {
+              "slot": 11,
+              "count": 1,
+              "label": "Cancel"
+            },
+            {
+              "slot": 13,
+              "count": 1,
+              "label": "BigSus25"
+            },
+            {
+              "slot": 15,
+              "count": 1,
+              "label": "Confirm"
+            }
+          ]
+        }
+      }
+    },
+    "bot2": {
+      "channelId": "1581665487610314833",
+      "server": {
+        "address": "bedrock.battlepie.net",
+        "port": 443
+      },
+      "online": true,
+      "account": {
+        "xuid": "2535417173197733",
+        "name": "Sksky2038"
+      },
+      "guiMemory": {
+        "/tpa sksky111": {
+          "at": 1797170617448,
+          "slots": [
+            {
+              "slot": 11,
+              "count": 1,
+              "label": "Cancel"
+            },
+            {
+              "slot": 13,
+              "count": 1,
+              "label": "sksky111"
+            },
+            {
+              "slot": 15,
+              "count": 1,
+              "label": "Confirm"
+            }
+          ]
+        }
+      }
+    }
+  }
+}
