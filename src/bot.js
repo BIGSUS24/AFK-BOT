@@ -104,8 +104,10 @@ class Bot extends EventEmitter {
   isOnline() { return this.connected; }
 
   /** Join (or switch to) a server. Resolves when spawned, rejects after all cycles failed. */
-  async join(address, port = 19132) {
-    this.server = { address: String(address).trim(), port: Number(port) || 19132 };
+  // proxy: optional ss:// link. All traffic to the server (signalling + game)
+  // then leaves from the proxy's IP; RakNet is skipped since it can't be proxied.
+  async join(address, port = 19132, proxy = null) {
+    this.server = { address: String(address).trim(), port: Number(port) || 19132, proxy: proxy || null };
     this.wantOnline = true;
     this.reconnectTries = 0;
     clearTimeout(this.reconnectTimer);
@@ -288,7 +290,7 @@ class Bot extends EventEmitter {
   status() {
     return {
       name: this.name,
-      server: this.server ? `${this.server.address}:${this.server.port}` : null,
+      server: this.server ? `${this.server.address}:${this.server.port}${this.server.proxy ? ` via ${this.server.proxy.split('@')[1]}` : ''}` : null,
       state: this.connected ? 'online' : this.connecting ? 'connecting' : this.wantOnline ? 'reconnecting' : 'offline',
       transport: this.connected ? tName(this.transport) : null,
       version: this.activeVersion,
@@ -326,9 +328,11 @@ class Bot extends EventEmitter {
       if (stale()) throw aborted();
 
       // Probe both worlds at once: HTTPS /v1/join (NetherNet?) and plain UDP RakNet ping.
+      // With a proxy the RakNet ping is skipped: it would go out from this IP.
+      const { proxy } = this.server;
       const [probe, udp] = await Promise.all([
-        probeServer(address, port, 2500),
-        resolver.udpPingRetry(resolvedHost, port, { attempts: 2, timeout: 2000 }),
+        probeServer(address, port, proxy ? 8000 : 2500, proxy),
+        proxy ? null : resolver.udpPingRetry(resolvedHost, port, { attempts: 2, timeout: 2000 }),
       ]);
       if (stale()) throw aborted();
 
@@ -402,6 +406,7 @@ class Bot extends EventEmitter {
   }
 
   _planOrder({ address, port, probe, udp }) {
+    if (this.server?.proxy) return ['nethernet'];   // only NetherNet goes through the proxy
     const forced = String(process.env.MC_SERVER_TRANSPORT || 'auto').toLowerCase();
     if (forced === 'raknet') return ['raknet'];
     if (forced === 'nethernet') return ['nethernet'];
@@ -512,7 +517,7 @@ class Bot extends EventEmitter {
       const v = this.versionInfo;
       const proto = Number.parseInt(process.env.MC_PROTOCOL, 10) || (v?.libraryOutdated && version === v.active && v.protocol);
       if (proto) this.client.options.protocolVersion = proto;
-      if (nethernet) attachHttpSignalling(this.client, { host: address, port: opts.port });   // hostname, not IP: TLS SNI
+      if (nethernet) attachHttpSignalling(this.client, { host: address, port: opts.port, proxy: this.server?.proxy });   // hostname, not IP: TLS SNI
     } catch (e) {
       return Promise.reject(e instanceof Error ? e : new Error(String(e)));
     }

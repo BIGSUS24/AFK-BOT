@@ -30,6 +30,17 @@ const fs = require('fs');
 const path = require('path');
 
 const NAME_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+
+// Shadowsocks proxies for /join (proxies.json: [{ "location", "link" }]).
+// The choice shows location + address:port; its value is the address:port.
+const PROXIES = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(process.cwd(), 'proxies.json'), 'utf8'))
+      .map((p) => ({ ...p, id: String(p.link).split('@')[1]?.split('#')[0] }))
+      .filter((p) => p.id);
+  } catch { return []; }
+})();
+const proxyLabel = (p) => `${p.location} · ${p.id}`;
 const MAX_BUFFER = 300;               // lines kept per channel while waiting for the next flush
 const FLUSH_MS = 1500;
 const EPHEMERAL = MessageFlags.Ephemeral;
@@ -98,6 +109,11 @@ function buildCommands() {
     new SlashCommandBuilder().setName('join').setDescription('Join a Bedrock server')
       .addStringOption((o) => o.setName('address').setDescription('Server IP or hostname').setRequired(true))
       .addIntegerOption((o) => o.setName('port').setDescription('Port (default 19132)').setRequired(false).setMinValue(1).setMaxValue(65535))
+      .addStringOption((o) => {
+        o.setName('proxy').setDescription('Join through a proxy (location · address:port) - NetherNet servers only').setRequired(false);
+        if (PROXIES.length) o.addChoices(...PROXIES.slice(0, 25).map((p) => ({ name: proxyLabel(p).slice(0, 100), value: p.id })));
+        return o;
+      })
       .addStringOption(session),
     new SlashCommandBuilder().setName('leave').setDescription('Leave the server').addStringOption(session),
     new SlashCommandBuilder().setName('setlogchannel').setDescription('Send logs to this channel')
@@ -394,14 +410,15 @@ async function startDiscord() {
     return bot;
   }
 
-  async function joinSession(name, address, port) {
+  async function joinSession(name, address, port, proxyId = null) {
     const bot = bots.get(name);
     const s = sessionOf(name);
-    s.server = { address, port };
+    const proxy = proxyId ? PROXIES.find((p) => p.id === proxyId) : null;
+    s.server = { address, port, proxy: proxy ? proxy.id : null };
     s.online = true;
     persist();
     try {
-      await bot.join(address, port);
+      await bot.join(address, port, proxy ? proxy.link : null);
     } catch (e) {
       if (e.code === 'CONNECT_ABORTED') return;                 // superseded by a newer /join or /leave
       s.online = false; persist();
@@ -477,8 +494,13 @@ async function startDiscord() {
           const m = /^([^:\s]+):(\d{1,5})$/.exec(address);          // "ip:port" typed in one go
           if (m && port == null) { address = m[1]; port = Number(m[2]); }
           port = port ?? 19132;
-          await i.reply(`⏳ **${name}** joining \`${address}:${port}\` (RakNet → NetherNet smart switch, up to 3 cycles)…`);
-          joinSession(name, address, port);                         // result is posted to the channel; do not block the interaction
+          const proxyId = i.options.getString('proxy');
+          const proxy = proxyId ? PROXIES.find((p) => p.id === proxyId) : null;
+          if (proxyId && !proxy) return reply(i, `❌ Proxy \`${proxyId}\` is not in proxies.json any more.`);
+          await i.reply(proxy
+            ? `⏳ **${name}** joining \`${address}:${port}\` via proxy **${proxyLabel(proxy)}** (NetherNet only - your IP stays hidden)…`
+            : `⏳ **${name}** joining \`${address}:${port}\` (RakNet → NetherNet smart switch, up to 3 cycles)…`);
+          joinSession(name, address, port, proxy?.id);                         // result is posted to the channel; do not block the interaction
           return;
         }
 
@@ -696,7 +718,7 @@ async function startDiscord() {
       if (s.online && s.server) {
         setTimeout(() => {
           sendLog(box({ color: COLORS.info, title: `♻️ ${name}`, description: `Restoring → \`${s.server.address}:${s.server.port}\`` }));
-          joinSession(name, s.server.address, s.server.port);
+          joinSession(name, s.server.address, s.server.port, s.server.proxy);
         }, delay);
         delay += 3000;
       }

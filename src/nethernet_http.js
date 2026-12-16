@@ -19,9 +19,18 @@
  */
 
 const https = require('https');
+const tls = require('tls');
 const dns = require('dns').promises;
 const { SignalType } = require('nethernet/src/signalling');
 const { attachIdentity } = require('nethernet/src/identity');
+const { createUdpRelay, ssTcpConnect } = require('./shadowsocks');
+
+// Proxy: TLS runs inside the Shadowsocks tunnel (the proxy resolves the host).
+// No `agent` key on purpose: Node ignores createConnection when an agent
+// (even agent:false) is set, and would connect directly from this IP.
+const viaProxy = (proxy, host, port, tlsOpts = {}) => (proxy
+  ? { createConnection: () => tls.connect({ socket: ssTcpConnect(proxy, host, port), servername: host, ...tlsOpts }) }
+  : {});
 
 const REQUEST_TIMEOUT_MS = 15000;
 const GATHER_TIMEOUT_MS = 5000;
@@ -43,10 +52,11 @@ async function resolveCandidateHosts(sdp) {
   return sdp;
 }
 
-function postOffer(host, port, path, sdp) {
+function postOffer(host, port, path, sdp, proxy) {
   return new Promise((resolve, reject) => {
     const req = https.request({
       host, port, path, method: 'POST', servername: host, timeout: REQUEST_TIMEOUT_MS,
+      ...viaProxy(proxy, host, port),
       headers: {
         'Content-Type': 'application/sdp',
         'User-Agent': 'libhttpclient/1.0.0.0',
@@ -75,7 +85,26 @@ async function waitForIceGathering(rtc) {
  * Route a bedrock-protocol NetherNet client's signalling over HTTPS.
  * `host` must be the hostname (TLS SNI / certificate), not the resolved IP.
  */
-function attachHttpSignalling(client, { host, port }) {
+// Proxy mode: point every server candidate at a local Shadowsocks relay, and
+// drop any candidate we can't relay (IPv6, unresolved names) so ICE can never
+// fall back to a direct path that would reveal this machine's IP.
+async function relayCandidates(sdp, proxy, relays) {
+  const out = [];
+  for (const line of sdp.split(/\r?\n/)) {
+    if (!line.startsWith('a=candidate:')) { out.push(line); continue; }
+    const m = line.match(/^(a=candidate:\S+ \d+ udp \d+ )(\S+) (\d+)( typ .*)$/i);
+    if (!m || !/^\d+\.\d+\.\d+\.\d+$/.test(m[2])) continue;
+    const relay = await createUdpRelay(proxy, m[2], +m[3]);
+    relays.push(relay);
+    out.push(`${m[1]}${relay.host} ${relay.port}${m[4]}`);
+  }
+  if (!relays.length) throw new Error('NetherNet answer had no IPv4 UDP candidate to relay through the proxy');
+  return out.join('\r\n');
+}
+
+function attachHttpSignalling(client, { host, port, proxy }) {
+  const relays = [];
+  client.once('close', () => { for (const r of relays) r.close(); });
   const hook = () => {
     const nn = client.connection.nethernet;
     nn.signalHandler = async (signal) => {
@@ -95,7 +124,7 @@ function attachHttpSignalling(client, { host, port }) {
         let sdp = nn.rtcConnection.localDescription.sdp;
         if (nn.identity) sdp = attachIdentity(sdp, nn.identity);
 
-        const res = await postOffer(host, port, `/v1/join/${nn.networkId}`, sdp);
+        const res = await postOffer(host, port, `/v1/join/${nn.networkId}`, sdp, proxy);
         if (client._closed) return;
         const answer = res.body.trim();
         if (res.status < 200 || res.status >= 300 || !answer || /^\d+$/.test(answer)) {
@@ -104,7 +133,9 @@ function attachHttpSignalling(client, { host, port }) {
         nn.handleSignal({
           type: SignalType.ConnectResponse,
           connectionId: nn.connectionId,
-          data: await resolveCandidateHosts(res.body),
+          data: proxy
+            ? await relayCandidates(await resolveCandidateHosts(res.body), proxy, relays)
+            : await resolveCandidateHosts(res.body),
           networkId: nn.serverNetworkId,
         });
       } catch (e) {
@@ -133,7 +164,7 @@ function attachHttpSignalling(client, { host, port }) {
  * Certificates are NOT verified here — this is an information probe only; the
  * real join (attachHttpSignalling) uses normal TLS verification.
  */
-function probeServer(host, port, timeoutMs = 4000) {
+function probeServer(host, port, timeoutMs = 4000, proxy = null) {
   return new Promise((resolve) => {
     let done = false;
     const finish = (v) => { if (!done) { done = true; resolve(v); } };
@@ -141,6 +172,7 @@ function probeServer(host, port, timeoutMs = 4000) {
       const req = https.request({
         host, port, path: '/v1/join', method: 'GET', servername: host, timeout: timeoutMs,
         rejectUnauthorized: false,
+        ...viaProxy(proxy, host, port, { rejectUnauthorized: false }),
         headers: { 'User-Agent': 'libhttpclient/1.0.0.0' },
       }, (res) => {
         let body = '';
